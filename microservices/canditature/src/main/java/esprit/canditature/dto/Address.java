@@ -1,4 +1,11 @@
 package esprit.canditature.dto;
 
-public record Address(Long id, String street, String houseNumber, String zipCode, Long candidateId) {
+/** Address nested in the candidat JSON (same keys as the JSON). */
+public record Address(
+        Long id,
+        String street,
+        String houseNumber,
+        String zipCode,
+        Long candidateId
+) {
 }

@@ -1,85 +1,74 @@
 package esprit.canditature.service;
 
-import esprit.canditature.feignClient.CandidatClient;
-import esprit.canditature.feignClient.JobClient;
-import esprit.canditature.repository.CandidatureRepository;
 import esprit.canditature.dto.Candidate;
-import esprit.canditature.dto.CandidatureRequest;
 import esprit.canditature.dto.CandidatureResponse;
 import esprit.canditature.dto.JobResponse;
 import esprit.canditature.entity.Candidature;
-import esprit.canditature.service.ICandidatureServices;
+import esprit.canditature.feignClient.CandidatClient;
+import esprit.canditature.feignClient.JobClient;
+import esprit.canditature.repository.CandidatureRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDate;
+import java.util.List;
 
 @Service
-public class CandidatureService implements ICandidatureServices {
+public class CandidatureService {
 
     private final CandidatureRepository repository;
     private final CandidatClient candidatClient;
     private final JobClient jobClient;
 
-    public CandidatureService(CandidatureRepository repository,
-                              CandidatClient candidatClient,
-                              JobClient jobClient) {
+    public CandidatureService(CandidatureRepository repository, CandidatClient candidatClient, JobClient jobClient) {
         this.repository = repository;
         this.candidatClient = candidatClient;
         this.jobClient = jobClient;
     }
 
-    @Override
-    public CandidatureResponse add(CandidatureRequest request) {
-        // Règle 5 : applicationDate ne peut pas être dans le futur (400 Bad Request)
-        if (request.applicationDate() != null && request.applicationDate().isAfter(LocalDate.now())) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "La date de candidature ne peut pas être dans le futur"
-            );
+    /**
+     * Add a candidature, then return it with the candidate and the job.
+     * - candidate or job unknown -> FeignException.NotFound -> 404 (handled in CandidatureRestApi)
+     * - job closed or candidate already applied to this job -> 409
+     */
+    public CandidatureResponse add(Candidature candidature) {
+        Candidate candidate = candidatClient.findById(candidature.getCandidateId());
+        JobResponse job = jobClient.findById(candidature.getJobId());
+
+        if (!job.available()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Ce job n'est plus disponible");
         }
-
-        // Règles 1 & 2 : le candidat et le job doivent exister (404 via FeignException.NotFound)
-        Candidate candidate = candidatClient.findById(request.candidateId());
-        JobResponse job = jobClient.findById(request.jobId());
-
-        // Règle 3 : le job doit être disponible (409 Conflict)
-        if (!Boolean.TRUE.equals(job.available())) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "Cette offre d'emploi n'est plus disponible"
-            );
+        if (repository.existsByCandidateIdAndJobId(candidature.getCandidateId(), candidature.getJobId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Ce candidat a déjà postulé à ce job");
         }
-
-        // Règle 4 : un candidat ne peut postuler qu'une seule fois au même job (409 Conflict)
-        if (repository.existsByCandidateIdAndJobId(request.candidateId(), request.jobId())) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "Ce candidat a déjà postulé à cette offre"
-            );
+        if (candidature.getApplicationDate() == null) {
+            candidature.setApplicationDate(LocalDate.now());
         }
-
-        Candidature candidature = new Candidature();
-        candidature.setCandidateId(request.candidateId());
-        candidature.setJobId(request.jobId());
-        candidature.setMotivation(request.motivation());
-        candidature.setApplicationDate(
-                request.applicationDate() != null ? request.applicationDate() : LocalDate.now()
-        );
 
         Candidature saved = repository.save(candidature);
-
-        return toResponse(saved, candidate, job);
+        return new CandidatureResponse(saved.getId(), saved.getMotivation(), saved.getApplicationDate(), candidate, job);
     }
 
-    private CandidatureResponse toResponse(Candidature c, Candidate candidate, JobResponse job) {
-        return new CandidatureResponse(
-                c.getId(),
-                c.getMotivation(),
-                c.getApplicationDate(),
-                candidate,
-                job
-        );
+    /** One candidature with its candidate and its job (2 OpenFeign calls). */
+    public CandidatureResponse getById(Long id) {
+        Candidature candidature = repository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Candidature introuvable"));
+        return toResponse(candidature);
+    }
+
+    public List<CandidatureResponse> getAll() {
+        return repository.findAll().stream().map(this::toResponse).toList();
+    }
+
+    public void delete(Long id) {
+        repository.deleteById(id);
+    }
+
+    private CandidatureResponse toResponse(Candidature candidature) {
+        Candidate candidate = candidatClient.findById(candidature.getCandidateId());
+        JobResponse job = jobClient.findById(candidature.getJobId());
+        return new CandidatureResponse(candidature.getId(), candidature.getMotivation(),
+                candidature.getApplicationDate(), candidate, job);
     }
 }
